@@ -189,6 +189,69 @@ function calcTradePrices(stock, signal) {
   };
 }
 
+// ===== 涨乐条件单模板（② 半自动交易：选股→条件单→手动确认）=====
+// 生成可在「涨乐财富通 - 条件单」直接照填的纯文本
+function buildConditionOrderText(stock) {
+  const tp = calcTradePrices(stock, generateSignal(stock));
+  if (!tp) return null;
+  const code = stock.code || '';
+  const name = stock.name || '';
+  const price = (stock.price || 0).toFixed(2);
+  // 建议仓位：单笔风险预算 1.5% ÷ 止损幅度，下限5%、上限40%
+  const riskBudget = 1.5;
+  let posPct = Math.min(riskBudget / Math.abs(tp.lossPct), 0.4) * 100;
+  posPct = Math.max(5, Math.round(posPct));
+  return [
+    `【涨乐条件单】${name} (${code})`,
+    `当前价 ¥${price}`,
+    ``,
+    `① 买入条件单（价格条件·买入）`,
+    `   触发：最新价 ≤ ¥${tp.buyPrice.toFixed(2)}`,
+    `   委托：限价买入 ¥${tp.buyPrice.toFixed(2)}`,
+    `   数量：自选（建议仓位约 ${posPct}%）`,
+    ``,
+    `② 止盈条件单（价格条件·卖出）`,
+    `   触发：最新价 ≥ ¥${tp.sellPrice.toFixed(2)}（+${tp.profitPct.toFixed(1)}%）`,
+    `   委托：限价卖出 ¥${tp.sellPrice.toFixed(2)}`,
+    ``,
+    `③ 止损条件单（止损·卖出）`,
+    `   触发：最新价 ≤ ¥${tp.stopLoss.toFixed(2)}（${tp.lossPct.toFixed(1)}%）`,
+    `   委托：限价卖出 ¥${tp.stopLoss.toFixed(2)}`,
+    ``,
+    `盈亏比 ${tp.ratio.toFixed(1)}:1 · 仅作条件单填写参考`,
+  ].join('\n');
+}
+
+// 复制条件单到剪贴板（① 提醒 + ② 条件单 联动）
+function copyConditionOrder(code) {
+  const stock = allStocks.find(s => s.code === code);
+  if (!stock) { showToast('未找到该股票'); return; }
+  const text = buildConditionOrderText(stock);
+  if (!text) { showToast('该股票暂无买入信号，无法生成条件单'); return; }
+  const done = () => showToast('📋 条件单已复制，去涨乐粘贴');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, cb) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (cb) cb();
+  } catch (e) {
+    showToast('复制失败，请长按文本手动复制');
+  }
+}
+
 function getAdvice(stock, signal) {
   const n = stock.name, c = stock.code, s = stock.composite_score;
   if (signal.action === 'STRONG_BUY')
@@ -1158,13 +1221,13 @@ function toggleMacdAutoScan() {
 function fireMacdAlerts(list) {
   if (!list || !list.length) return;
   const names = list.slice(0, 3).map(s => s.name).join('、');
-  showToast(`🔔 新金叉 ${list.length} 只：${names}${list.length > 3 ? ' 等' : ''}`);
+  showToast(`🔔 新金叉 ${list.length} 只：${names}${list.length > 3 ? ' 等' : ''} · 点详情可复制涨乐条件单`);
   if (navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch (e) {} }
   if ('Notification' in window && Notification.permission === 'granted') {
     list.slice(0, 5).forEach(s => {
       const st = s.macdState;
       const n = new Notification('MACD金叉 · ' + s.name, {
-        body: `¥${s.price.toFixed(2)} (${s.chg >= 0 ? '+' : ''}${s.chg.toFixed(2)}%) · ${st.above ? '零轴上' : '零轴下'}金叉 · 主力净流入${s.main_net_wan ? s.main_net_wan + '万' : '-'}`,
+        body: `现价¥${s.price.toFixed(2)} · 挂买¥${(s.buy_price||0).toFixed(2)} 止损¥${(s.stop_loss||0).toFixed(2)} · ${st.above ? '零轴上' : '零轴下'}金叉`,
         tag: 'macd-' + s.code,
         renotify: true
       });
@@ -2213,6 +2276,7 @@ function openStockDetail(code) {
         <div>预期收益: <strong style="color:var(--red);font-size:15px;">+${tp.profitPct.toFixed(1)}%</strong></div>
         <div>最大亏损: <strong style="color:var(--green);font-size:15px;">${tp.lossPct.toFixed(1)}%</strong></div>
       </div>
+      <button class="action-btn" style="margin:12px 0 0;background:var(--primary);" onclick="copyConditionOrder('${stock.code}')"><i class="fas fa-clipboard"></i> 复制涨乐条件单</button>
     </div>`;
     })()}
 
