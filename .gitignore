@@ -1,0 +1,7 @@
+# 本地日志 / 临时文件
+*.log
+__pycache__/
+*.pyc
+
+# 预览服务器（非 App 本身）
+preview_*.log

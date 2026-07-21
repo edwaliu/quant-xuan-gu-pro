@@ -1,0 +1,11 @@
+{
+  "name": "量化选股 Pro",
+  "short_name": "量化选股",
+  "description": "A股资金流+情绪量化选股系统",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f0f2f5",
+  "theme_color": "#667eea",
+  "icons": []
+}

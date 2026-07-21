@@ -1,0 +1,10 @@
+# 部署时忽略的文件（这些是研究脚本/报告，不需要上线）
+macd_check.py
+macd_report.py
+onlyoffice_vs_office2024.html
+macd_golden_cross_report.html
+buy_sell_report.html
+README_部署.md
+quant-app-deploy.zip
+*.py
+.vercelignore

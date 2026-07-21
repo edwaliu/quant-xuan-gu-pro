@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="量化选股">
+<meta name="theme-color" content="#667eea">
+<title>量化选股 Pro</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+</head>
+<body>
+
+<!-- Header -->
+<div class="app-header">
+  <div>
+    <div class="title" id="header-title">量化选股</div>
+    <div class="date" id="header-date"></div>
+  </div>
+  <div style="font-size:11px;opacity:0.85;text-align:right;">
+    <div id="market-status">A股</div>
+    <div id="pool-count"></div>
+  </div>
+</div>
+
+<!-- Pages -->
+<div class="page active" id="page-home"></div>
+<div class="page" id="page-stocks"></div>
+<div class="page" id="page-scan"></div>
+<div class="page" id="page-signals"></div>
+<div class="page" id="page-portfolio"></div>
+<div class="page" id="page-settings"></div>
+
+<!-- Bottom Tab Bar -->
+<div class="tab-bar">
+  <div class="tab-item active" data-tab="home" onclick="switchTab('home')">
+    <div class="tab-icon"><i class="fas fa-home"></i></div>
+    <span>首页</span>
+  </div>
+  <div class="tab-item" data-tab="stocks" onclick="switchTab('stocks')">
+    <div class="tab-icon"><i class="fas fa-chart-line"></i></div>
+    <span>选股</span>
+  </div>
+  <div class="tab-item" data-tab="scan" onclick="switchTab('scan')">
+    <div class="tab-icon"><i class="fas fa-satellite-dish"></i></div>
+    <span>扫描</span>
+  </div>
+  <div class="tab-item" data-tab="signals" onclick="switchTab('signals')">
+    <div class="tab-icon"><i class="fas fa-bolt"></i></div>
+    <span>信号</span>
+  </div>
+  <div class="tab-item" data-tab="portfolio" onclick="switchTab('portfolio')">
+    <div class="tab-icon"><i class="fas fa-wallet"></i></div>
+    <span>持仓</span>
+  </div>
+  <div class="tab-item" data-tab="settings" onclick="switchTab('settings')">
+    <div class="tab-icon"><i class="fas fa-cog"></i></div>
+    <span>设置</span>
+  </div>
+</div>
+
+<!-- Stock Detail Modal -->
+<div class="modal-overlay" id="modal-overlay">
+  <div class="modal-sheet" id="modal-content"></div>
+</div>
+
+<!-- Trade Modal -->
+<div class="trade-modal" id="trade-modal"></div>
+
+<!-- Scripts -->
+<script src="data.js"></script>
+<script src="app.js"></script>
+<script>
+// Set header date
+document.getElementById('header-date').textContent = new Date().toLocaleDateString('zh-CN', {month:'long', day:'numeric', weekday:'short'});
+</script>
+
+</body>
+</html>
