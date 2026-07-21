@@ -286,16 +286,43 @@ let lastRefreshTime = null;
 let isRefreshing = false;
 
 // 实时行情刷新 - 从东方财富批量获取最新价格
+// 按标的自身信号重算买卖点（刷新联动用，不依赖全局信号体系）
+function recalcTradePrices(s) {
+  const price = s.price || 0;
+  const atr = (s.high - s.low > 0) ? (s.high - s.low) : (price * 0.03);
+  const r2 = v => Math.round(v * 100) / 100;
+  if (s.scan_signal === 'STRONG_BUY') {
+    s.buy_price = r2(price * 0.995);
+    s.sell_price = r2(price + Math.max(atr * 2.5, price * 0.06));
+    s.stop_loss = r2(price - Math.max(atr * 1.5, price * 0.03));
+  } else if (s.scan_signal === 'BUY') {
+    s.buy_price = r2(price * 0.985);
+    s.sell_price = r2(price + Math.max(atr * 2, price * 0.04));
+    s.stop_loss = r2(price - Math.max(atr * 1, price * 0.025));
+  } else if (s.macdState) {
+    s.buy_price = r2(price * 0.995);
+    s.sell_price = r2(price + Math.max(atr * 2.5, price * 0.06));
+    s.stop_loss = r2(price - Math.max(atr * 1.5, price * 0.03));
+  }
+}
+
 function refreshRealtimePrices() {
   if (isRefreshing) return;
   isRefreshing = true;
   
-  // 构建secid列表
-  const secids = allStocks.map(s => {
-    const num = s.code.substring(2);
-    const market = s.code.startsWith('sh') ? '1' : '0';
-    return market + '.' + num;
-  });
+  // 构建secid列表（含扫描结果标的，实现刷新联动 P0-1）
+  const secids = [];
+  const _seen = new Set();
+  const _add = (code) => {
+    if (!code || _seen.has(code)) return;
+    _seen.add(code);
+    const num = code.substring(2);
+    const market = code.startsWith('sh') ? '1' : '0';
+    secids.push(market + '.' + num);
+  };
+  allStocks.forEach(s => _add(s.code));
+  if (scanResults) scanResults.forEach(s => _add(s.code));
+  if (macdResults) macdResults.forEach(s => _add(s.code));
   
   // 分批获取 (每批80只)
   const batchSize = 80;
@@ -317,30 +344,44 @@ function refreshRealtimePrices() {
           data.data.diff.forEach(item => {
             const market = item.f13 === 1 ? 'sh' : 'sz';
             const code = market + item.f12;
+            const price = (item.f2 || 0);
+            const chg = (item.f3 || 0);
+            const changeAmount = (item.f4 || 0);
+            const high = (item.f15 || 0);
+            const low = (item.f16 || 0);
+            const open = (item.f17 || 0);
+            const prevClose = (item.f18 || 0);
+            const turnover = (item.f8 || 0);
+            const pe = (item.f9 || 0);
+            const pb = (item.f23 || 0);
+            const mktcap = item.f20 ? Math.round(item.f20 / 100000000 * 100) / 100 : 0;
+
             const stock = allStocks.find(s => s.code === code);
             if (stock) {
-              stock.price = (item.f2 || stock.price);
-              stock.change_percent = (item.f3 || 0);
-              stock.change_amount = (item.f4 || 0);
-              stock.high = (item.f15 || 0);
-              stock.low = (item.f16 || 0);
-              stock.open = (item.f17 || 0);
-              stock.prev_close = (item.f18 || 0);
-              stock.turnover_rate = (item.f8 || 0);
-              stock.pe_ratio = (item.f9 || 0);
-              stock.pb_ratio = (item.f23 || 0);
-              if (item.f20) stock.market_cap = Math.round(item.f20 / 100000000 * 100) / 100;
-              
-              // 更新REALTIME_DATA
+              stock.price = price;
+              stock.change_percent = chg;
+              stock.change_amount = changeAmount;
+              stock.high = high;
+              stock.low = low;
+              stock.open = open;
+              stock.prev_close = prevClose;
+              stock.turnover_rate = turnover;
+              stock.pe_ratio = pe;
+              stock.pb_ratio = pb;
+              stock.market_cap = mktcap;
               if (typeof REALTIME_DATA !== 'undefined') {
                 REALTIME_DATA[code] = {
-                  price: stock.price, chg: stock.change_percent, change: stock.change_amount,
-                  prev_close: stock.prev_close, open: stock.open, high: stock.high, low: stock.low,
-                  turnover: stock.turnover_rate, pe: stock.pe_ratio, pb: stock.pb_ratio,
-                  mktcap: stock.market_cap || 0
+                  price, chg, change: changeAmount,
+                  prev_close: prevClose, open, high, low,
+                  turnover, pe, pb, mktcap
                 };
               }
             }
+            // P0-1: 联动扫描结果（资金流 + MACD），刷新价并重建买卖点
+            const sr = scanResults.find(s => s.code === code);
+            if (sr) { sr.price = price; sr.chg = chg; sr.high = high; sr.low = low; recalcTradePrices(sr); }
+            const mr = macdResults.find(s => s.code === code);
+            if (mr) { mr.price = price; mr.chg = chg; mr.high = high; mr.low = low; recalcTradePrices(mr); }
           });
         }
       })
@@ -361,7 +402,9 @@ function refreshRealtimePrices() {
             else if (tabId === 'stocks') renderStocks();
             else if (tabId === 'signals') renderSignals();
             else if (tabId === 'portfolio') renderPortfolio();
+            else if (tabId === 'scan') renderScan();
           }
+          refreshHomeMacdWidget();
           showToast('行情已刷新 ' + lastRefreshTime);
         }
       });
@@ -390,16 +433,19 @@ function toggleAutoRefresh() {
 
 function startAutoRefresh() {
   stopAutoRefresh();
-  if (autoRefreshEnabled) {
-    autoRefreshTimer = setInterval(() => {
-      refreshRealtimePrices();
-    }, 60000); // 60秒
-  }
+  if (!autoRefreshEnabled) return;
+  // P0-2: 交易时段60s，非交易时段降频至5min（省配额、防限流）
+  const tick = () => {
+    refreshRealtimePrices();
+    autoRefreshTimer = setTimeout(tick, isMarketOpen() ? 60000 : 300000);
+  };
+  autoRefreshTimer = setTimeout(tick, isMarketOpen() ? 60000 : 300000);
 }
 
 function stopAutoRefresh() {
   if (autoRefreshTimer) {
     clearInterval(autoRefreshTimer);
+    clearTimeout(autoRefreshTimer);
     autoRefreshTimer = null;
   }
 }
@@ -2484,13 +2530,13 @@ function renderSettings() {
           return `
             <div class="weight-slider">
               <div class="ws-label">${info.name}</div>
-              <div class="ws-bar"><div class="ws-fill" style="width:${w*100}%;"></div></div>
+              <input type="range" min="0" max="1" step="0.05" value="${w}" oninput="onWeightChange('${key}', this.value, this)" style="flex:1; min-width:0; accent-color:var(--primary);">
               <div class="ws-val">${(w*100).toFixed(0)}%</div>
             </div>
           `;
         }).join('')}
         <div style="font-size:12px;color:var(--text-light);margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
-          权重总和: ${(Object.values(weights).reduce((a,b)=>a+b,0)*100).toFixed(0)}%
+          权重总和: <span id="weight-sum">${(Object.values(weights).reduce((a,b)=>a+b,0)*100).toFixed(0)}%</span>（拖动即时生效，已自动保存）
         </div>
       </div>
     </div>
@@ -2590,6 +2636,32 @@ function renderSettings() {
   `;
 
   document.getElementById('page-settings').innerHTML = html;
+}
+
+// P0-3: 权重实时调整（拖动滑块即时重算并保存）
+function onWeightChange(key, val, inputEl) {
+  const weights = loadWeights() || Object.fromEntries(Object.entries(FACTOR_WEIGHTS).map(([k, v]) => [k, v.weight]));
+  weights[key] = parseFloat(val);
+  saveWeights(weights);
+  // 实时重算股池分数
+  allStocks = computeScores(buildStockPool(), weights);
+  // 更新本行百分比（不打断拖动）
+  if (inputEl) {
+    const row = inputEl.closest('.weight-slider');
+    if (row) row.querySelector('.ws-val').textContent = Math.round(parseFloat(val) * 100) + '%';
+  }
+  // 更新总和
+  const sumEl = document.getElementById('weight-sum');
+  if (sumEl) sumEl.textContent = Math.round(Object.values(weights).reduce((a, b) => a + b, 0) * 100) + '%';
+  // 重渲染受影响的页面（不重建设置页，避免滑块失焦）
+  const activeTab = document.querySelector('.tab-item.active');
+  if (activeTab) {
+    const tabId = activeTab.getAttribute('data-tab');
+    if (tabId === 'home') renderHome();
+    else if (tabId === 'stocks') renderStocks();
+    else if (tabId === 'signals') renderSignals();
+    else if (tabId === 'scan') renderScan();
+  }
 }
 
 function refreshData() {
