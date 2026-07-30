@@ -563,6 +563,7 @@ function renderHome() {
     </div>
 
     <div id="home-macd-signals">${renderHomeMacdSignals()}</div>
+    <div id="home-tailend-signals">${renderHomeTailendSignals()}</div>
   `;
 
   if (portfolio.length > 0) {
@@ -625,6 +626,11 @@ function renderHome() {
   if (!macdHomeAttempted && macdResults.length === 0 && macdDeadResults.length === 0 && !macdLoading) {
     macdHomeAttempted = true;
     scanMacd();
+  }
+  // 首次进入首页自动触发一次尾盘选股（用缓存兜底，填充尾盘卡片）
+  if (!tailendHomeAttempted && tailendResults.length === 0 && !tailendLoading) {
+    tailendHomeAttempted = true;
+    scanTailend();
   }
 }
 
@@ -721,6 +727,14 @@ let macdHomeAttempted = false;  // 首页本次会话是否已尝试过自动金
 let homeMacdFilter = 'all';     // 首页金叉卡片筛选: 'all' | 'above'(仅零轴上)
 const MACD_AUTOSCAN_MS = 60000; // MACD 自动刷新间隔(毫秒)
 
+// --- 尾盘选股模式 (tailend) ---
+let tailendResults = [];        // 尾盘选股结果数组
+let tailendLoading = false;     // 防止重复扫描
+let tailendHomeAttempted = false; // 首页本次会话是否已尝试过尾盘自动扫描
+let tailendAutoScanEnabled = true; // 尾盘时段自动扫描开关
+let lastTailendTime = null;     // 最后尾盘扫描时间
+const TAILEND_KLINE_LMT = 30;   // 日K取30根（够算MA20）
+
 // --- MACD 金叉信号提醒 ---
 let macdAlertEnabled = false;   // 是否开启金叉提醒
 let macdKnownGolden = {};       // 已知金叉集合 {code:true}（去重，避免重复提醒）
@@ -741,7 +755,7 @@ function saveMacdKnown() {
 // --- 扫描结果本地缓存（让 App 打开即有数据、不空白、抗限流）---
 let lastFlowScanTs = 0;   // 上次资金流扫描时间戳(ms)
 let lastMacdScanTs = 0;   // 上次金叉扫描时间戳(ms)
-const SCAN_CACHE_KEY = 'quant_scan_cache_v1';
+const SCAN_CACHE_KEY = 'quant_scan_cache_v2';
 
 // 仅保留渲染所需字段，剔除体积大的 macd 数组
 function slimMacd(s) {
@@ -768,7 +782,8 @@ function persistScanCache() {
       flow: scanResults.map(slimFlow),
       golden: macdResults.map(slimMacd),
       dead: macdDeadResults.map(slimMacd),
-      lastMacdTime, lastScanTime
+      tailend: tailendResults.map(slimTailend),
+      lastMacdTime, lastScanTime, lastTailendTime
     }));
   } catch (e) {}
 }
@@ -781,8 +796,10 @@ function loadScanCache() {
     if (Array.isArray(d.flow)) scanResults = d.flow;
     if (Array.isArray(d.golden)) macdResults = d.golden;
     if (Array.isArray(d.dead)) macdDeadResults = d.dead;
+    if (Array.isArray(d.tailend)) tailendResults = d.tailend;
     if (d.lastMacdTime) lastMacdTime = d.lastMacdTime;
     if (d.lastScanTime) lastScanTime = d.lastScanTime;
+    if (d.lastTailendTime) lastTailendTime = d.lastTailendTime;
     // 用缓存金叉重建已知集合，避免恢复后误报提醒
     macdResults.forEach(s => { if (s.code) macdKnownGolden[s.code] = true; });
     if (macdResults.length) macdBaselineSet = true;
@@ -1055,7 +1072,7 @@ function renderScan() {
         </div>
       </div>
     `;
-  } else {
+  } else if (mode === 'macd') {
     // --- MACD 金叉 + 主力净流入 扫描 ---
     html += `
       <div class="scan-header ${marketOpen ? 'open' : 'closed'}">
@@ -1079,6 +1096,30 @@ function renderScan() {
         </div>
       </div>
     `;
+  } else if (mode === 'tailend') {
+    // --- 尾盘选股（8步筛选）---
+    html += `
+      <div class="scan-header ${isTailendWindow() ? 'open' : 'closed'}">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <div>
+            <div style="font-size:18px;font-weight:700;">
+              <i class="fas fa-sun"></i> 尾盘选股（8步筛选）
+            </div>
+            <div style="font-size:12px;opacity:0.8;margin-top:2px;">
+              ${isTailendWindow() ? '🌇 尾盘时段 · 实时扫描' : '⚪ 非尾盘时段 · 可手动扫描'}
+              ${lastTailendTime ? ' | 最后扫描: ' + lastTailendTime : ''}
+            </div>
+          </div>
+          <button id="tailend-scan-btn" class="scan-btn" onclick="scanTailend()">
+            <i class="fas fa-redo"></i> 立即扫描
+          </button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11px;opacity:0.85;">
+          <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${isTailendWindow() ? '#4ade80' : '#9ca3af'};animation:${isTailendWindow() ? 'pulse' : 'none'} 2s infinite;"></span>
+          ${isTailendWindow() ? `尾盘自动扫描已开启 (每60秒) · <span style="cursor:pointer;text-decoration:underline;" onclick="toggleTailendAutoScan()">${tailendAutoScanEnabled ? '关闭' : '开启'}</span>` : '当前非尾盘时段(14:30-15:00)，可手动扫描'}
+        </div>
+      </div>
+    `;
   }
 
   // 模式切换分段控件
@@ -1086,13 +1127,16 @@ function renderScan() {
     <div class="scan-mode-toggle">
       <button class="seg-btn ${mode === 'flow' ? 'active' : ''}" onclick="setScanMode('flow')"><i class="fas fa-coins"></i> 资金流扫描</button>
       <button class="seg-btn ${mode === 'macd' ? 'active' : ''}" onclick="setScanMode('macd')"><i class="fas fa-wave-square"></i> MACD金叉+净流入</button>
+      <button class="seg-btn ${mode === 'tailend' ? 'active' : ''}" onclick="setScanMode('tailend')"><i class="fas fa-sun"></i> 尾盘选股</button>
     </div>
   `;
 
   if (mode === 'flow') {
     html += `<div id="scan-results">${scanResults.length > 0 ? renderScanResultsHTML() : '<div class="scan-placeholder"><i class="fas fa-radar"></i><div>点击上方按钮开始扫描</div><div style="font-size:12px;margin-top:6px;">将实时扫描全A股资金流数据</div></div>'}</div>`;
-  } else {
+  } else if (mode === 'macd') {
     html += `<div id="macd-results">${macdResults.length > 0 ? renderMacdResultsHTML() : '<div class="scan-placeholder"><i class="fas fa-wave-square"></i><div>点击上方按钮开始MACD金叉扫描</div><div style="font-size:12px;margin-top:6px;">实时计算全A股「金叉 + 主力净流入」</div></div>'}</div>`;
+  } else {
+    html += `<div id="tailend-results">${tailendResults.length > 0 ? renderTailendResultsHTML() : '<div class="scan-placeholder"><i class="fas fa-sun"></i><div>点击上方按钮开始尾盘选股</div><div style="font-size:12px;margin-top:6px;">8步筛选：涨幅3-5%·换手≥5%·小盘股·强于大盘·量比>1·均线多头·资金活跃·尾盘新高</div></div>'}</div>`;
   }
 
   document.getElementById('page-scan').innerHTML = html;
@@ -1100,8 +1144,10 @@ function renderScan() {
   // 首次进入自动扫描（各自模式）
   if (mode === 'flow') {
     if (scanResults.length === 0 && !scanLoading) scanMarket();
-  } else {
+  } else if (mode === 'macd') {
     if (macdResults.length === 0 && !macdLoading) scanMacd();
+  } else {
+    if (tailendResults.length === 0 && !tailendLoading) scanTailend();
   }
 }
 
@@ -1234,10 +1280,11 @@ function startAutoScan() {
   stopAutoScan();
   if (!isMarketOpen()) return;
   // 根据当前模式选择扫描函数与刷新间隔
-  const useMacd = scanMode === 'macd' && macdAutoScanEnabled;
   const useFlow = scanMode === 'flow' && autoScanEnabled;
-  if (!useMacd && !useFlow) return;
-  const period = useMacd ? MACD_AUTOSCAN_MS : 30000;
+  const useMacd = scanMode === 'macd' && macdAutoScanEnabled;
+  const useTailend = scanMode === 'tailend' && tailendAutoScanEnabled && isTailendWindow();
+  if (!useFlow && !useMacd && !useTailend) return;
+  const period = (useMacd || useTailend) ? MACD_AUTOSCAN_MS : 30000;
   autoScanTimer = setInterval(() => {
     if (!isMarketOpen()) {
       stopAutoScan();
@@ -1245,8 +1292,22 @@ function startAutoScan() {
       return;
     }
     if (scanMode === 'macd') scanMacd();
+    else if (scanMode === 'tailend') { if (isTailendWindow()) scanTailend(); }
     else scanMarket();
   }, period);
+}
+
+// 尾盘模式自动扫描开关（仅尾盘时段生效）
+function toggleTailendAutoScan() {
+  tailendAutoScanEnabled = !tailendAutoScanEnabled;
+  if (tailendAutoScanEnabled) {
+    startAutoScan();
+    showToast('尾盘自动扫描已开启 (尾盘时段每60秒)');
+  } else {
+    stopAutoScan();
+    showToast('尾盘自动扫描已关闭');
+  }
+  renderScan();
 }
 
 // MACD 模式自动刷新开关
@@ -1487,6 +1548,242 @@ async function scanMacd() {
     const sigPage = document.getElementById('page-signals');
     if (sigPage && sigPage.classList.contains('active')) renderSignals();
   }
+}
+
+// ===== 尾盘选股模式 (tailend) =====
+// 尾盘时段判断: 14:30-15:00 且非周末
+function isTailendWindow() {
+  const now = new Date();
+  const day = now.getDay();
+  if (day === 0 || day === 6) return false;
+  const t = now.getHours() * 60 + now.getMinutes();
+  return t >= 870 && t <= 900;
+}
+
+// 取上证指数涨幅（用于"强于大盘"对比）
+async function fetchIndexChange() {
+  try {
+    const data = await fetch('https://push2his.eastmoney.com/api/qt/stock/get?secid=1.000001&fields=f2,f3').then(r => r.json());
+    return data && data.data ? (data.data.f3 || 0) : 0;
+  } catch (e) { return 0; }
+}
+
+// 计算 MA5/MA10/MA20 及多头排列
+function analyzeMa(closes) {
+  if (!closes || closes.length < 20) return null;
+  const ma = (arr, n) => arr.reduce((a, b) => a + b, 0) / n;
+  const ma5 = ma(closes.slice(-5), 5);
+  const ma10 = ma(closes.slice(-10), 10);
+  const ma20 = ma(closes.slice(-20), 20);
+  return { ma5, ma10, ma20, bullish: ma5 > ma10 && ma10 > ma20 };
+}
+
+// 单只股票: 拉日K → 判断均线多头
+async function fetchTailendForStock(s) {
+  const secid = s.code.startsWith('sh') ? '1.' + s.code.substring(2) : '0.' + s.code.substring(2);
+  const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&end=20500101&lmt=${TAILEND_KLINE_LMT}`;
+  try {
+    const data = await fetch(url).then(r => r.json());
+    if (!data || !data.data || !data.data.klines || data.data.klines.length < 20) return null;
+    const closes = data.data.klines.map(line => parseFloat(line.split(',')[2]));
+    s.maState = analyzeMa(closes);
+    return s;
+  } catch (e) { return null; }
+}
+
+// 尾盘评分: 量比/换手/涨幅/资金/新高 综合，并生成买卖点（尾盘短线策略）
+function computeTailendScores(stocks) {
+  if (!stocks.length) return stocks;
+  const nVol = minMax(stocks.map(s => s.vol_ratio || 0));
+  const nTurn = minMax(stocks.map(s => s.turnover || 0));
+  const nChg = minMax(stocks.map(s => s.chg || 0));
+  const nNet = minMax(stocks.map(s => s.main_5d || 0));
+  stocks.forEach((s, i) => {
+    let sc = nVol[i] * 0.30 + nTurn[i] * 0.25 + nChg[i] * 0.20 + nNet[i] * 0.15;
+    if (s.new_high) sc += 10;
+    s.tailend_score = Math.round(Math.min(sc, 100));
+    s.buy_price = Math.round(s.price * 100) / 100;
+    s.sell_price = Math.round(s.price * 1.04 * 100) / 100;   // +4% 止盈
+    s.stop_loss = Math.round(s.price * 0.97 * 100) / 100;    // -3% 止损
+    s.scan_signal = 'BUY'; // 复用交易计划/条件单
+  });
+  stocks.sort((a, b) => b.tailend_score - a.tailend_score);
+  return stocks;
+}
+
+// 尾盘选股主流程（8步筛选）
+async function scanTailend() {
+  if (tailendLoading) return;
+  tailendLoading = true;
+  const btn = document.getElementById('tailend-scan-btn');
+  if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 扫描中...';
+  try {
+    // 1) 取全市场排行榜（按涨幅排序），fields 含 f10量比/f21流通市值
+    const fs = 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048';
+    const fields = 'f2,f3,f4,f5,f6,f8,f10,f12,f13,f14,f15,f16,f20,f21,f23,f62,f164,f184';
+    const base = 'https://push2his.eastmoney.com/api/qt/clist/get';
+    const data = await fetch(`${base}?fid=f3&poles=1&pz=300&pn=1&np=1&fltt=2&invt=2&fs=${fs}&fields=${fields}`).then(r => r.json()).catch(() => null);
+    if (!data || !data.data || !data.data.diff) { showToast('尾盘扫描失败：未获取到数据'); return; }
+    // 大盘涨幅（第4步）
+    const indexChg = await fetchIndexChange();
+    // 2) 构建对象并按 1,2,3,5,7,8 过滤
+    let stocks = data.data.diff.map(item => {
+      const prefix = item.f13 === 1 ? 'sh' : 'sz';
+      const price = item.f2 || 0;
+      const high = item.f15 || 0;
+      const newHigh = high > 0 && price >= high * 0.99 && (high - price) / price <= 0.01;
+      return {
+        code: prefix + item.f12, name: item.f14 || '',
+        price, chg: item.f3 || 0, change: item.f4 || 0,
+        volume: item.f5 || 0, amount: item.f6 || 0,
+        turnover: item.f8 || 0, vol_ratio: item.f10 || 0,
+        high, low: item.f16 || 0,
+        mktcap: item.f20 ? Math.round(item.f20 / 1e8 * 100) / 100 : 0,
+        float_mktcap: item.f21 ? Math.round(item.f21 / 1e8 * 100) / 100 : 0,
+        main_5d: item.f164 || 0, main_5d_wan: Math.round((item.f164 || 0) / 10000),
+        new_high: newHigh,
+      };
+    });
+    stocks = stocks.filter(s =>
+      s.price > 0 &&
+      s.chg >= 3 && s.chg <= 5 &&                       // 步骤1 涨幅3-5%
+      s.turnover >= 5 &&                                // 步骤2 换手≥5%
+      s.float_mktcap > 0 && s.float_mktcap < 50 &&      // 步骤3 流通市值<50亿
+      s.vol_ratio > 1 &&                                // 步骤5 量比>1
+      s.main_5d > 0 &&                                  // 步骤7 近5日资金活跃
+      s.new_high                                        // 步骤8 尾盘新高+无长上影
+    );
+    stocks = stocks.filter(s => s.chg > indexChg);      // 步骤4 强于大盘
+    if (!stocks.length) {
+      showToast(`尾盘扫描：无符合8步条件的标的（大盘涨幅${indexChg.toFixed(2)}%）`);
+      tailendResults = [];
+      renderTailendResults();
+      return;
+    }
+    // 步骤6 均线多头（对入围股逐只拉日K，限前30只，批处理8/批）
+    const batch = 8;
+    const candidates = stocks.slice(0, 30);
+    const withMa = [];
+    for (let i = 0; i < candidates.length; i += batch) {
+      const chunk = candidates.slice(i, i + batch);
+      const res = await Promise.all(chunk.map(s => fetchTailendForStock(s)));
+      res.forEach(s => { if (s && s.maState && s.maState.bullish) withMa.push(s); });
+    }
+    if (!withMa.length) { showToast('尾盘扫描：无均线多头排列标的'); tailendResults = []; renderTailendResults(); return; }
+    tailendResults = computeTailendScores(withMa).slice(0, 20);
+    lastTailendTime = new Date().toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+    showToast(`尾盘扫描完成: ${tailendResults.length}只（大盘涨幅${indexChg.toFixed(2)}%）`);
+  } catch (err) {
+    showToast('尾盘扫描失败: ' + (err.message || '网络错误'));
+  } finally {
+    tailendLoading = false;
+    tailendHomeAttempted = true;
+    if (btn) btn.innerHTML = '<i class="fas fa-redo"></i> 立即扫描';
+    renderTailendResults();
+    refreshHomeTailendWidget();
+    persistScanCache();
+    const sigPage = document.getElementById('page-signals');
+    if (sigPage && sigPage.classList.contains('active')) renderSignals();
+  }
+}
+
+// 渲染尾盘结果
+function renderTailendResults() {
+  const el = document.getElementById('tailend-results');
+  if (!el) return;
+  if (!tailendResults.length) { el.innerHTML = '<div class="scan-placeholder"><div>暂无尾盘选股结果</div></div>'; return; }
+  el.innerHTML = renderTailendResultsHTML();
+}
+
+function renderTailendResultsHTML() {
+  let html = `
+    <div class="card" style="margin-top:10px;">
+      <div class="card-title"><i class="fas fa-sun" style="color:var(--orange);"></i> 尾盘选股 TOP${tailendResults.length}</div>
+      <div style="font-size:11px;color:var(--text-light);padding:0 4px 4px;">8步筛选：涨幅3-5%·换手≥5%·流通市值<50亿·强于大盘·量比>1·均线多头·近5日资金·尾盘新高</div>
+    </div>`;
+  tailendResults.forEach((s, idx) => {
+    html += `
+      <div class="scan-card" onclick="openScanStockDetail('${s.code}','${s.name}',${s.price},${s.chg},${s.high},${s.low},${s.tailend_score})">
+        <div class="scan-card-header">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div style="width:24px;height:24px;border-radius:50%;background:${idx < 3 ? 'var(--orange)' : 'var(--border)'};color:white;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;">${idx + 1}</div>
+            <div>
+              <div style="font-weight:600;font-size:14px;">${s.name}</div>
+              <div style="font-size:11px;color:var(--text-light);">${s.code}</div>
+            </div>
+          </div>
+          <span class="stock-signal" style="background:#fff7ed;color:#e67e22;">尾盘</span>
+        </div>
+        <div class="scan-card-body">
+          <div class="scan-metric"><div style="font-size:15px;font-weight:700;color:${s.chg >= 0 ? 'var(--red)' : 'var(--green)'};">¥${s.price.toFixed(2)}</div><div style="font-size:10px;color:${s.chg >= 0 ? 'var(--red)' : 'var(--green)'};">${s.chg >= 0 ? '+' : ''}${s.chg.toFixed(2)}%</div></div>
+          <div class="scan-metric"><div style="font-size:13px;font-weight:600;">${s.turnover.toFixed(1)}%</div><div style="font-size:10px;color:var(--text-light);">换手</div></div>
+          <div class="scan-metric"><div style="font-size:13px;font-weight:600;">${s.vol_ratio.toFixed(1)}</div><div style="font-size:10px;color:var(--text-light);">量比</div></div>
+          <div class="scan-metric"><div style="font-size:13px;font-weight:600;">${s.float_mktcap}亿</div><div style="font-size:10px;color:var(--text-light);">流通市值</div></div>
+          <div class="scan-metric"><div style="font-size:18px;font-weight:700;color:var(--orange);">${s.tailend_score}</div><div style="font-size:10px;color:var(--text-light);">评分</div></div>
+        </div>
+        <div class="scan-trade-row">
+          <span>买入: <strong class="blue">¥${s.buy_price.toFixed(2)}</strong></span>
+          <span>卖出: <strong class="red">¥${s.sell_price.toFixed(2)}</strong></span>
+          <span>止损: <strong class="green">¥${s.stop_loss.toFixed(2)}</strong></span>
+          <span style="margin-left:auto;font-size:11px;color:var(--text-light);">MA多头</span>
+        </div>
+      </div>`;
+  });
+  html += `<div class="disclaimer-text" style="margin-top:12px;"><strong>说明</strong> 尾盘选股为短线次日冲高策略，8步条件筛选，含均线多头判断。数据仅供参考，不构成投资建议。</div>`;
+  return html;
+}
+
+// 缓存序列化（尾盘）
+function slimTailend(s) {
+  return {
+    code: s.code, name: s.name, price: s.price, chg: s.chg, turnover: s.turnover,
+    vol_ratio: s.vol_ratio, float_mktcap: s.float_mktcap, main_5d: s.main_5d, main_5d_wan: s.main_5d_wan,
+    tailend_score: s.tailend_score, buy_price: s.buy_price, sell_price: s.sell_price, stop_loss: s.stop_loss,
+    maState: s.maState, new_high: s.new_high
+  };
+}
+
+// 首页尾盘卡片
+function refreshHomeTailendWidget() {
+  const el = document.getElementById('home-tailend-signals');
+  if (el) el.innerHTML = renderHomeTailendSignals();
+}
+
+function renderHomeTailendSignals() {
+  if (tailendLoading) {
+    return `<div class="card"><div class="card-title"><i class="fas fa-sun" style="color:var(--orange);"></i> 尾盘选股信号</div><div style="text-align:center;padding:18px 0;color:var(--text-light);font-size:13px;"><i class="fas fa-spinner fa-spin"></i> 正在扫描尾盘...</div></div>`;
+  }
+  if (!tailendResults.length) {
+    return `<div class="card"><div class="card-title"><i class="fas fa-sun" style="color:var(--orange);"></i> 尾盘选股信号</div><div style="text-align:center;padding:10px 0;"><div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">暂无尾盘选股数据</div><button class="scan-btn" style="background:var(--orange);border:none;color:#fff;" onclick="scanTailend()"><i class="fas fa-radar"></i> 扫描尾盘选股</button></div></div>`;
+  }
+  const rows = tailendResults.slice(0, 5).map(s => `
+    <div class="home-macd-row" onclick="openScanStockDetail('${s.code}','${s.name}',${s.price},${s.chg},${s.high},${s.low},${s.tailend_score})">
+      <div style="flex:1;">
+        <div style="font-weight:600;font-size:13px;">${s.name} <span style="font-size:11px;color:var(--text-light);">${s.code}</span></div>
+        <div style="font-size:10px;color:var(--text-light);">换手${s.turnover.toFixed(1)}% · 量比${s.vol_ratio.toFixed(1)} · ${s.float_mktcap}亿 · MA多头</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:14px;font-weight:700;color:${s.chg >= 0 ? 'var(--red)' : 'var(--green)'};">${s.chg >= 0 ? '+' : ''}${s.chg.toFixed(2)}%</div>
+        <div style="font-size:10px;color:var(--orange);">评分 ${s.tailend_score}</div>
+      </div>
+    </div>`).join('');
+  return `<div class="card"><div class="card-title"><i class="fas fa-sun" style="color:var(--orange);"></i> 尾盘选股信号 <span style="margin-left:auto;font-size:11px;color:var(--text-light);">TOP${tailendResults.length}</span></div>${rows}</div>`;
+}
+
+// 信号页尾盘信号流
+function renderTailendSignalSection() {
+  if (!tailendResults.length) return '';
+  const list = tailendResults.slice(0, 5).map(s => `
+    <div class="home-macd-row" onclick="openScanStockDetail('${s.code}','${s.name}',${s.price},${s.chg},${s.high},${s.low},${s.tailend_score})">
+      <div style="flex:1;">
+        <div style="font-weight:600;font-size:13px;">${s.name}</div>
+        <div style="font-size:10px;color:var(--text-light);">换手${s.turnover.toFixed(1)}% · 量比${s.vol_ratio.toFixed(1)} · ${s.float_mktcap}亿</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:13px;font-weight:700;color:${s.chg >= 0 ? 'var(--red)' : 'var(--green)'};">${s.chg >= 0 ? '+' : ''}${s.chg.toFixed(2)}%</div>
+      </div>
+    </div>`).join('');
+  return `<div class="card" style="border:1px solid var(--orange);"><div class="card-title" style="color:var(--orange);"><i class="fas fa-sun"></i> 尾盘选股信号</div>${list}</div>`;
 }
 
 function setScanMode(mode) {
@@ -1810,6 +2107,9 @@ function renderSignals() {
 
   // MACD 金叉/死叉 统一信号流（置顶，实时性最强）
   html += renderMacdSignalSection();
+
+  // 尾盘选股信号流
+  html += renderTailendSignalSection();
 
   if (buySignals.length > 0) {
     html += `<div class="card-title" style="padding:0 4px 8px;"><i class="fas fa-fire" style="color:var(--red);"></i> 买入信号 (${buySignals.length})</div>`;
@@ -2713,6 +3013,8 @@ function showToast(msg) {
 function kickStartScans() {
   if (macdAutoScanEnabled && !macdLoading) scanMacd();   // 金叉扫描 → 填充首页信号卡 + 金叉页
   if (autoScanEnabled && !scanLoading) scanMarket();      // 资金流扫描 → 填充资金流页
+  // 尾盘扫描 → 填充首页尾盘卡片（首次或尾盘时段刷新）
+  if (tailendAutoScanEnabled && !tailendLoading && (isTailendWindow() || !tailendHomeAttempted)) scanTailend();
 }
 
 // 重新渲染当前激活的页面（用于切回标签页时同步视图）
